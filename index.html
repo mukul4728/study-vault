@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>Study vault</title>
+<style>
+:root{--bg:#f4f5f8;--card:#fff;--ink:#15171c;--muted:#5d6472;--line:#e2e5ea;--accent:#0a64d8;--ok:#13793b;--bad:#b42318}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1114;--card:#1a1d22;--ink:#eef0f3;--muted:#a4abb7;--line:#2c3139;--accent:#5ca3ff;--ok:#4cc27a;--bad:#ff7b6f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;-webkit-text-size-adjust:100%}
+main{max-width:40rem;margin:0 auto;padding:max(1rem,env(safe-area-inset-top)) 1rem calc(3rem + env(safe-area-inset-bottom))}
+h1{font-size:1.5rem;margin:.5rem 0 1rem}
+h2{font-size:.8rem;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:1.5rem 0 .45rem .2rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.pad{padding:.9rem 1rem}
+#menu a{display:flex;justify-content:space-between;align-items:center;gap:.6rem;padding:.85rem 1rem;color:var(--ink);text-decoration:none;border-top:1px solid var(--line)}
+#menu a:first-child{border-top:0}
+#menu a:active{background:var(--line)}
+#menu a span{color:var(--muted);font-size:1.3rem;line-height:1}
+label{display:block;margin:0 0 .35rem .1rem;color:var(--muted)}
+input[type=password]{width:100%;font:inherit;padding:.75rem .9rem;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink)}
+button,.btn{display:inline-block;font:inherit;font-size:.95rem;padding:.6rem .95rem;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--accent);cursor:pointer}
+button:disabled{opacity:.55}
+.primary{width:100%;margin-top:.8rem;background:var(--accent);border-color:var(--accent);color:#fff;font-size:1rem}
+.row{display:flex;gap:.6rem;flex-wrap:wrap;margin:.6rem 0}
+.top{display:flex;justify-content:space-between;align-items:center}
+.status{color:var(--muted);font-size:.92rem;margin:.4rem .1rem}
+.ok{color:var(--ok)}.bad{color:var(--bad)}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+</style>
+</head>
+<body>
+<main>
+  <section id="lock" hidden>
+    <h1>Study vault</h1>
+    <form id="unlock">
+      <input class="vh" type="text" name="username" autocomplete="username" value="study" tabindex="-1" aria-hidden="true">
+      <label for="pw">Password</label>
+      <input id="pw" name="password" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+      <button class="primary" type="submit">Unlock</button>
+      <p id="msg" class="status" role="status"></p>
+    </form>
+  </section>
+
+  <section id="home" hidden>
+    <div class="top"><h1>Study vault</h1><button id="lock-btn" type="button">Lock</button></div>
+    <p id="status" class="status" role="status"></p>
+    <nav id="menu"></nav>
+    <h2>Offline and progress</h2>
+    <div class="card pad">
+      <div>RC 700-800 solution images: <span id="img-status">checking…</span></div>
+      <div class="row"><button id="save-images" type="button" hidden>Save images offline</button></div>
+      <div class="row">
+        <button id="export" type="button">Export progress</button>
+        <label class="btn" for="import" style="margin:0;color:var(--accent)">Import progress</label>
+        <input id="import" type="file" accept=".json,application/json" hidden>
+      </div>
+      <p id="tools-msg" class="status" role="status"></p>
+      <p class="status">Use Safari for everything. iPhone and iPad keep separate progress; Export moves it.</p>
+    </div>
+  </section>
+</main>
+<script>
+const VAULT = (() => {
+  const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  function idb(mode, fn) {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open('study-vault', 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('kv');
+      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        const db = req.result, tx = db.transaction('kv', mode), op = fn(tx.objectStore('kv'));
+        tx.oncomplete = () => { db.close(); resolve(op.result); };
+        tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+      };
+    });
+  }
+  return {
+    b64,
+    get: k => idb('readonly', s => s.get(k)),
+    set: (k, v) => idb('readwrite', s => s.put(v, k)),
+    del: k => idb('readwrite', s => s.delete(k)),
+    importKey: raw => crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']),
+    // Blob layout: 12-byte IV, then AES-256-GCM ciphertext with its 16-byte tag. z = payload was gzipped.
+    async open(key, buf, z) {
+      const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(buf, 0, 12) }, key, new Uint8Array(buf, 12));
+      if (!z) return plain;
+      return new Response(new Blob([plain]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    },
+  };
+})();
+
+(() => {
+  const $ = id => document.getElementById(id);
+  const BASE = new URL('./', location.href).href;
+  const BLOBS = 'vault-blobs-v1';
+  const dec = new TextDecoder();
+  let key = null, man = null;
+
+  const say = (id, text, cls = '') => { const el = $(id); el.textContent = text; el.className = 'status ' + cls; };
+  const href = p => { const i = p.indexOf('?'); return i < 0 ? encodeURI(p) : encodeURI(p.slice(0, i)) + p.slice(i); };
+  const mb = n => (n / 1048576).toFixed(n > 10485760 ? 0 : 1) + ' MB';
+  // Sync settings and vault bookkeeping never leave this device. The pattern lives in the encrypted manifest.
+  const isPrivate = k => new RegExp(man.skip).test(k);
+
+  function nextTarget() {
+    const n = new URLSearchParams(location.search).get('next');
+    if (!n) return null;
+    try {
+      const u = new URL(href(n), BASE);
+      if (u.origin === location.origin && u.href.startsWith(BASE) && !/^(index\.html)?$/.test(u.pathname.slice(new URL(BASE).pathname.length))) return u.href;
+    } catch {}
+    return null;
+  }
+
+  async function swReady() {
+    if (!('serviceWorker' in navigator) || !window.caches) throw new Error('nosw');
+    await navigator.serviceWorker.register('sw.js', { scope: './' });
+    return navigator.serviceWorker.ready;
+  }
+  async function tellSW(msg) {
+    const sw = (await navigator.serviceWorker.ready).active;
+    if (!sw) return;
+    await new Promise(done => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => done();
+      sw.postMessage(msg, [ch.port2]);
+      setTimeout(done, 1500);
+    });
+  }
+  async function get(file) {
+    const r = await fetch(file, { cache: 'no-store' });
+    if (!r.ok) throw new Error('could not load ' + file + ' (HTTP ' + r.status + ')');
+    return r;
+  }
+  const loadManifest = async k => JSON.parse(dec.decode(await VAULT.open(k, await (await get('e/manifest.bin')).arrayBuffer(), 1)));
+
+  async function deriveKey(pw) {
+    const meta = await (await get('meta.json')).json();
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: VAULT.b64(meta.salt), iterations: meta.iter }, base, 256);
+    return new Uint8Array(bits);
+  }
+  // Forgive phone keyboards: capitals, spaces instead of hyphens, smart dashes.
+  const clean = pw => pw.normalize('NFKC').trim().toLowerCase().replace(/[\s_\u2013\u2014]+/g, '-');
+
+  // Copy the Mac's saved progress into this browser once, never overwriting anything already here.
+  async function seed() {
+    if (localStorage.getItem('study-vault-seeded') || !man.seed) return;
+    const buf = await (await get(man.seed.b)).arrayBuffer();
+    const data = JSON.parse(dec.decode(await VAULT.open(key, buf, man.seed.z)));
+    for (const [k, v] of Object.entries(data.items)) if (localStorage.getItem(k) === null) localStorage.setItem(k, v);
+    localStorage.setItem('study-vault-seeded', data.exportedAt || 'yes');
+  }
+
+  function renderMenu() {
+    const nav = $('menu');
+    nav.textContent = '';
+    for (const group of man.menu) {
+      const h = document.createElement('h2'), card = document.createElement('div');
+      h.textContent = group.group; card.className = 'card';
+      for (const [label, path] of group.items) {
+        const a = document.createElement('a'), arrow = document.createElement('span');
+        a.href = href(path); a.textContent = label; arrow.textContent = '›'; arrow.setAttribute('aria-hidden', 'true');
+        a.append(arrow); card.append(a);
+      }
+      nav.append(h, card);
+    }
+  }
+
+  async function saveAll(cache, names, progress) {
+    const queue = names.slice();
+    let done = 0, failed = 0;
+    const worker = async () => {
+      while (queue.length) {
+        const url = new URL(queue.shift(), BASE).href;
+        try {
+          if (!(await cache.match(url))) {
+            const r = await fetch(url, { cache: 'no-store' });
+            if (!r.ok) throw new Error(r.status);
+            await cache.put(url, r);
+          }
+          done++;
+        } catch { failed++; }
+        progress(done, failed);
+      }
+    };
+    await Promise.all([1, 2, 3, 4].map(worker));
+    return { done, failed };
+  }
+
+  let images = [], imageBytes = 0, savingImages = false;
+  async function imageStatus(cache) {
+    let have = 0;
+    for (const b of images) if (await cache.match(new URL(b, BASE).href)) have++;
+    const left = images.length - have;
+    $('img-status').textContent = left ? `${have} of ${images.length} saved` : `all ${images.length} saved ✓`;
+    $('save-images').hidden = !left || savingImages;
+    $('save-images').textContent = `Save images offline (${mb(imageBytes * left / Math.max(images.length, 1))})`;
+  }
+
+  async function precache() {
+    const entries = Object.values(man.files);
+    const pages = [...new Set(entries.filter(e => e.k !== 'img').map(e => e.b).concat(man.seed ? [man.seed.b] : []))];
+    images = [...new Set(entries.filter(e => e.k === 'img').map(e => e.b))];
+    imageBytes = entries.filter(e => e.k === 'img').reduce((s, e) => s + e.n, 0);
+    const cache = await caches.open(BLOBS);
+    const wanted = new Set(pages.concat(images).map(b => new URL(b, BASE).href));
+    for (const req of await cache.keys()) if (!wanted.has(req.url)) await cache.delete(req); // left over from an older build
+    imageStatus(cache);
+    say('status', 'Saving pages for offline use…');
+    const r = await saveAll(cache, pages, (d, f) => say('status', `Saving pages for offline use… ${d + f}/${pages.length}`));
+    const when = new Date(man.built).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    if (r.failed) say('status', `Saved ${r.done} of ${pages.length} pages. Open this page again online to finish.`, 'bad');
+    else say('status', `✓ Ready offline: ${pages.length} pages and PDFs saved (version ${when})`, 'ok');
+  }
+
+  $('save-images').addEventListener('click', async () => {
+    savingImages = true;
+    $('save-images').hidden = true;
+    const cache = await caches.open(BLOBS);
+    const r = await saveAll(cache, images, (d, f) => { $('img-status').textContent = `saving ${d + f} of ${images.length}…`; });
+    savingImages = false;
+    await imageStatus(cache);
+    if (r.failed) say('tools-msg', `${r.failed} images could not be saved. Try again on wifi.`, 'bad');
+  });
+
+  async function showHome() {
+    $('lock').hidden = true;
+    $('home').hidden = false;
+    renderMenu();
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    await tellSW({ type: 'reset' });
+    precache().catch(err => say('status', 'Could not save for offline use: ' + err.message, 'bad'));
+  }
+
+  $('unlock').addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = $('unlock').querySelector('button[type=submit]');
+    button.disabled = true;
+    say('msg', 'Unlocking…');
+    try {
+      await swReady();
+      const raw = await deriveKey(clean($('pw').value));
+      const k = await VAULT.importKey(raw);
+      let m;
+      try { m = await loadManifest(k); }
+      catch (err) {
+        if (err.name === 'OperationError') { say('msg', 'Wrong password. Try again.', 'bad'); return; }
+        throw err;
+      }
+      await VAULT.set('k', raw);
+      key = k; man = m;
+      await tellSW({ type: 'reset' });
+      await seed();
+      const next = nextTarget();
+      if (next) { location.replace(next); return; }
+      say('msg', '');
+      $('pw').value = '';
+      await showHome();
+    } catch (err) {
+      say('msg', err.message === 'nosw' ? 'This browser blocks offline storage. Use normal (not Private) Safari.' : 'Could not unlock: ' + err.message, 'bad');
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  $('lock-btn').addEventListener('click', async () => {
+    await VAULT.del('k');
+    await tellSW({ type: 'reset' });
+    key = man = null;
+    $('home').hidden = true;
+    $('lock').hidden = false;
+    say('msg', 'Locked. Saved pages stay encrypted on this device.');
+  });
+
+  $('export').addEventListener('click', async () => {
+    const items = {};
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!isPrivate(k)) items[k] = localStorage.getItem(k);
+    }
+    const ua = navigator.userAgent, now = new Date();
+    const device = /iPad|Macintosh/.test(ua) && navigator.maxTouchPoints > 1 ? 'iPad' : /iPhone/.test(ua) ? 'iPhone' : 'other';
+    const pad = n => String(n).padStart(2, '0');
+    const name = `study-progress-${device}-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.json`;
+    const blob = new Blob([JSON.stringify({ app: 'study-vault', exportedAt: now.toISOString(), device, items })], { type: 'application/json' });
+    const file = new File([blob], name, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file] }); say('tools-msg', 'Progress shared.', 'ok'); return; }
+      catch (err) { if (err.name === 'AbortError') return; }
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.append(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 5000);
+    say('tools-msg', `Saved ${name} (Files › Downloads).`, 'ok');
+  });
+
+  $('import').addEventListener('change', async event => {
+    const file = event.target.files[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      if (data.app !== 'study-vault' || !data.items || typeof data.items !== 'object') throw new Error('not a progress file');
+      const entries = Object.entries(data.items).filter(([k, v]) => typeof v === 'string' && !isPrivate(k));
+      if (!confirm(`Replace progress on this device with ${entries.length} item(s) from ${file.name}?`)) return;
+      for (const [k, v] of entries) localStorage.setItem(k, v);
+      say('tools-msg', `Imported ${entries.length} item${entries.length === 1 ? '' : 's'}.`, 'ok');
+    } catch (err) {
+      say('tools-msg', 'Import failed: ' + err.message, 'bad');
+    }
+  });
+
+  (async () => {
+    try {
+      await swReady();
+      const raw = await VAULT.get('k');
+      if (raw) {
+        key = await VAULT.importKey(raw);
+        try { man = await loadManifest(key); }
+        catch (err) { if (err.name !== 'OperationError') throw err; await VAULT.del('k'); key = man = null; }
+        if (man) {
+          await seed();
+          const next = nextTarget();
+          if (next) { location.replace(next); return; }
+          return showHome();
+        }
+      }
+    } catch (err) {
+      say('msg', err.message === 'nosw' ? 'This browser blocks offline storage. Use normal (not Private) Safari.' : 'Problem: ' + err.message, 'bad');
+    }
+    $('lock').hidden = false;
+  })();
+})();
+</script>
+</body>
+</html>

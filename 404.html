@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Study vault</title>
+<script>
+// GitHub Pages serves this for paths it doesn't have (the files are encrypted). Hand the path to the vault.
+(function () {
+  var base = '/' + location.pathname.split('/')[1] + '/';
+  var rel = location.pathname.slice(base.length);
+  try { rel = decodeURIComponent(rel); } catch (e) {}
+  location.replace(base + 'index.html' + (rel ? '?next=' + encodeURIComponent(rel + location.search) : ''));
+})();
+</script>
+</head>
+<body><p><a href="./">Open the study vault</a></p></body>
+</html>
