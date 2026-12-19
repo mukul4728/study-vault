@@ -1,4 +1,4 @@
-/* Study vault service worker, build e49168738130 */
+/* Study vault service worker, build a538e2350b23 */
 const VAULT = (() => {
   const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
   function idb(mode, fn) {
@@ -111,6 +111,17 @@ function getState(fresh = false) {
 
 const lookup = (st, rel) => st.man.files[rel] || st.man.files[st.lower.get(rel.toLowerCase())] || null;
 
+// Pages get the coach copy script (kept in the encrypted manifest) right after their charset tag, before any page script.
+const CHARSET = /<meta\s+charset=["']?utf-8["']?\s*\/?>/i;
+function withCoach(st, entry, body) {
+  if (!st.man.coach || !entry.t.startsWith('text/html')) return body;
+  const html = new TextDecoder().decode(body);
+  const m = CHARSET.exec(html);
+  if (!m) return body;
+  const at = m.index + m[0].length;
+  return html.slice(0, at) + '<script>' + st.man.coach + '</script>' + html.slice(at);
+}
+
 async function readBlob(st, entry) {
   const cache = await caches.open(BLOBS), url = BASE + entry.b;
   const hit = await cache.match(url);
@@ -149,13 +160,13 @@ async function serve(req, rel, search) {
       : new Response('Not found', { status: 404 });
   }
   try {
-    return new Response(await readBlob(st, entry), { headers: { 'Content-Type': entry.t, 'Cache-Control': 'no-store' } });
+    return new Response(withCoach(st, entry, await readBlob(st, entry)), { headers: { 'Content-Type': entry.t, 'Cache-Control': 'no-store' } });
   } catch (err) {
     if (err instanceof HttpError && err.status === 404) { // cached list is older than the site
       try {
         st = await getState(true);
         entry = st && lookup(st, rel);
-        if (entry) return new Response(await readBlob(st, entry), { headers: { 'Content-Type': entry.t, 'Cache-Control': 'no-store' } });
+        if (entry) return new Response(withCoach(st, entry, await readBlob(st, entry)), { headers: { 'Content-Type': entry.t, 'Cache-Control': 'no-store' } });
       } catch {}
     }
     return nav ? note('Not saved offline yet', '<p>Open this page once while online, or tap “Save images offline” on the vault home page.</p>', 503)
