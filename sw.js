@@ -1,4 +1,4 @@
-/* Study vault service worker, build a538e2350b23 */
+/* Study vault service worker, build e95e3bc11efc */
 const VAULT = (() => {
   const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
   function idb(mode, fn) {
